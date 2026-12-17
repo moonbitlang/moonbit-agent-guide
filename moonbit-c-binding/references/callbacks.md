@@ -3,13 +3,13 @@
 Callbacks in C usually have the following two forms:
 
 - Takes both a function pointer and callback data;
-- Or takes an function pointer only.
+- Or takes a function pointer only.
 
-## Function pointer with callback data.
+## Function pointer with callback data
 
-These wrappers assume C calls the trampoline synchronously and never stores
-the borrowed closure. If C retains callback data, keep an owned reference
-until the callback is unregistered. See [ownership and memory](ownership-and-memory.md).
+Use a `FuncRef` trampoline on the MoonBit side. These wrappers assume C calls
+the trampoline synchronously and never stores the borrowed closure. See
+[ownership and memory](ownership-and-memory.md).
 
 **C library signature:**
 
@@ -19,13 +19,15 @@ void register_callback(void (*callback)(void*), void *data);
 
 **MoonBit wrapper:**
 
-```moonbit
-#borrow(closure)
+```mbt nocheck
+///|
+#borrow(closure)  // use #owned(closure) if C stores the callback beyond this call (and decref on unregister)
 extern "c" fn register_callback_ffi(
   call_closure : FuncRef[(() -> Unit) -> Unit],
-  closure : () -> Unit
+  closure : () -> Unit,
 ) = "register_callback"
 
+///|
 pub fn register_callback(callback : () -> Unit) -> Unit {
   register_callback_ffi(fn(f) { f() }, callback)
 }
@@ -39,40 +41,62 @@ pub fn register_callback(callback : () -> Unit) -> Unit {
 - The C function calls your closed function with the data parameter, which
   effectively performs partial application
 - Match the argument order and calling convention of the C callback.
+- Use `#borrow(closure)` when C only invokes the callback synchronously during
+  the call; use `#owned(closure)` when C stores the callback for later
+  invocation and call `moonbit_decref(data)` when unregistering/destroying it.
 
 **Example with parameters:**
 
-```moonbit
+```mbt nocheck
 // C signature: void process_items(int (*callback)(void*, int), void *data);
+///|
 #borrow(closure)
 extern "c" fn process_items_ffi(
   call_closure : FuncRef[((Int32) -> Int32, Int32) -> Int32],
-  closure : (Int32) -> Int32
+  closure : (Int32) -> Int32,
 ) = "process_items"
 
+///|
 pub fn process_items(callback : (Int32) -> Int32) -> Unit {
   process_items_ffi(fn(f, x) { f(x) }, callback)
 }
 ```
 
+> Function parameter lists in types always require parentheses: write `(Int32) -> Int32`, not `Int32 -> Int32`.
+
 ## Function pointer only
 
-For callback API that accepts only a function pointer, use `FuncRef[(...) ->
+For callback APIs that accept only a function pointer, use `FuncRef[(...) ->
 ReturnType]` instead of closures.
 
 **C side:**
 
 ```c
-void (*signal(int sig, void (*func)(int)))(int);
+#include <moonbit.h>
+#include <signal.h>
+
+MOONBIT_FFI_EXPORT
+void (*moonbit_signal(int sig, void (*func)(int)))(int) {
+  return signal(sig, func);
+}
 ```
 
 **MoonBit side:**
 
-```moonbit
-pub extern "c" fn signal(
+```mbt nocheck
+///|
+extern "c" fn moonbit_signal(
   signal : Int32,
-  callback : FuncRef[(Int32) -> Unit]
+  callback : FuncRef[(Int32) -> Unit],
 ) -> FuncRef[(Int32) -> Unit] = "moonbit_signal"
+
+///|
+pub fn signal(
+  sig : Int32,
+  callback : FuncRef[(Int32) -> Unit],
+) -> FuncRef[(Int32) -> Unit] {
+  moonbit_signal(sig, callback)
+}
 ```
 
 Use `FuncRef` for plain function references; use the closure-as-callback pattern
