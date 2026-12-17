@@ -72,24 +72,26 @@ ReturnType]` instead of closures.
 **C side:**
 
 ```c
-void (*signal(int sig, void (*func)(int)))(int);
+#include <moonbit.h>
+
+MOONBIT_FFI_EXPORT
+int32_t moonbit_apply(int32_t value, int32_t (*callback)(int32_t)) {
+  return callback(value);
+}
 ```
 
 **MoonBit side:**
 
 ```mbt nocheck
 ///|
-extern "c" fn moonbit_signal(
-  signal : Int32,
-  callback : FuncRef[(Int32) -> Unit],
-) -> FuncRef[(Int32) -> Unit] = "moonbit_signal"
+extern "c" fn apply_ffi(
+  value : Int32,
+  callback : FuncRef[(Int32) -> Int32],
+) -> Int32 = "moonbit_apply"
 
 ///|
-pub fn signal(
-  sig : Int32,
-  callback : FuncRef[(Int32) -> Unit],
-) -> FuncRef[(Int32) -> Unit] {
-  moonbit_signal(sig, callback)
+test {
+  assert_eq(apply_ffi(21, fn(x) { x * 2 }), 42)
 }
 ```
 
