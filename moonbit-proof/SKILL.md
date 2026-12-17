@@ -15,6 +15,23 @@ Typical triggers:
 - replace trusted proof bridges with lemmas
 - debug proof failures, timeouts, or frontend lowering limits
 
+## Check the proof setup
+
+Set `proof_enabled = true` in each proof package’s `moon.pkg`. Run `moon prove`
+with a supported solver such as Z3 on `PATH`. Check that the package appears
+in the proof summary. `moon check` alone only checks types.
+
+A minimal RC2 example in a `.mbt` file:
+
+```moonbit
+///|
+pub fn identity(x : Int32) -> Int32 where {
+  proof_ensure: result => result == x,
+} {
+  x
+}
+```
+
 ## Goal
 
 Write proof-carrying code, not proof-shaped comments.
@@ -30,9 +47,9 @@ That means:
 Prefer `model(...)` as the default name for the proof-side semantic view of a value.
 
 Examples:
-- `model(set) : Fset[Int]`
-- `model(map) : Fmap[Int, Int]`
-- `model(tree) : Seq[Int]`
+- `model(set) : Fset[Int32]`
+- `model(map) : Fmap[Int32, Int32]`
+- `model(tree) : Seq[Int32]`
 
 Use a more specific name only when it is materially clearer:
 - `elements(node)` when the model is literally the set of elements stored in a recursive subtree
@@ -84,7 +101,7 @@ Prefer the simplest model that matches the observable behavior.
 Example:
 
 ```moonbit
-fn model(set : HashSet) -> Fset[Int] {
+fn model(set : HashSet) -> Fset[Int32] {
   match set.root {
     None => @fset.fset_empty()
     Some(node) => model(node)
@@ -95,7 +112,7 @@ fn model(set : HashSet) -> Fset[Int] {
 If a recursive helper really denotes the element set of a subtree, this is also reasonable:
 
 ```moonbit
-fn elements(node : Node) -> Fset[Int] {
+fn elements(node : Node) -> Fset[Int32] {
   match node {
     Empty => @fset.fset_empty()
     Branch(l, x, r) => elements(l).union(elements(r)).add(x)
@@ -120,7 +137,7 @@ Good:
 ```moonbit
 predicate sparse_ok(sa : SparseArray) {
   sa.data.length() == count_value(sa.bitmap, 0) &&
-  (∀ i : Int,
+  (∀ i : Int32,
     valid_idx(i) && mem_value(sa.bitmap, i) →
       0 <= rank_value(sa.bitmap, i, 0) &&
       rank_value(sa.bitmap, i, 0) < sa.data.length())
@@ -138,12 +155,12 @@ Prefer named predicates over repeating large formulas. As a default naming conve
 Good:
 
 ```moonbit
-predicate singleton_post(res : SparseArray, idx : Int, value : Int) {
+predicate singleton_post(res : SparseArray, idx : Int32, value : Int32) {
   sparse_ok(res) &&
   model(res).eq(@fmap.fmap_empty().add(idx, value))
 }
 
-pub fn singleton(idx : Int, value : Int) -> SparseArray where {
+pub fn singleton(idx : Int32, value : Int32) -> SparseArray where {
   proof_require: valid_idx(idx),
   proof_ensure: result => singleton_post(result, idx, value),
 } {
@@ -160,7 +177,7 @@ Proof-side material belongs in `.mbtp`.
 Examples:
 
 ```moonbit
-fn model(t : Tree) -> Fset[Int] {
+fn model(t : Tree) -> Fset[Int32] {
   match t {
     Empty => @fset.fset_empty()
     Node(l, x, r, _) => model(l).union(model(r)).add(x)
@@ -194,12 +211,12 @@ Two recurring helper patterns are especially useful:
 Example:
 
 ```moonbit
-predicate fmap_eq_hyp(m1 : Fmap[Int, Int], m2 : Fmap[Int, Int]) {
-  (∀ k : Int, m1.mem(k) == m2.mem(k)) &&
-  (∀ k : Int, m1.mem(k) → m1.find(k) == m2.find(k))
+predicate fmap_eq_hyp(m1 : Fmap[Int32, Int32], m2 : Fmap[Int32, Int32]) {
+  (∀ k : Int32, m1.mem(k) == m2.mem(k)) &&
+  (∀ k : Int32, m1.mem(k) → m1.find(k) == m2.find(k))
 }
 
-lemma fmap_eq_intro(m1 : Fmap[Int, Int], m2 : Fmap[Int, Int]) where {
+lemma fmap_eq_intro(m1 : Fmap[Int32, Int32], m2 : Fmap[Int32, Int32]) where {
   proof_require: fmap_eq_hyp(m1, m2),
   proof_ensure: m1.eq(m2),
 } {
@@ -312,7 +329,7 @@ for i = 0, acc = 0; i < xs.length(); {
 }
 ```
 
-Use `proof_yield` when the proof needs a fact about the value produced by the whole loop expression, not just the state maintained during iteration.
+Use `proof_yield` for the result of a non-`Unit` loop. State facts about the iteration variables in `proof_invariant`.
 
 ## Step 7: Verify the Natural API Surface
 
@@ -321,7 +338,7 @@ If the public API is method-oriented, verify the methods directly.
 Example:
 
 ```moonbit
-pub fn HashSet::contains(self : HashSet, key : Int) -> Bool where {
+pub fn HashSet::contains(self : HashSet, key : Int32) -> Bool where {
   proof_require: set_inv(self),
   proof_ensure: result => result == model(self).mem(key),
 } {
@@ -342,7 +359,7 @@ For recursive data structures:
 Example:
 
 ```moonbit
-fn contains_at(node : Node, key : Int, level : Int) -> Bool where {
+fn contains_at(node : Node, key : Int32, level : Int32) -> Bool where {
   proof_decrease: node,
   proof_require: node_ok(node, level),
   proof_ensure: result => result == model(node).mem(key),
@@ -431,7 +448,7 @@ If trust is unavoidable:
 Good temporary bridge:
 
 ```moonbit
-fn singleton_bridge(res : SparseArray, idx : Int, value : Int) -> Unit where {
+fn singleton_bridge(res : SparseArray, idx : Int32, value : Int32) -> Unit where {
   proof_axiomatized: true,
   proof_require: valid_idx(idx),
   proof_require: res.data.length() == 1,
@@ -452,7 +469,7 @@ Then remove trusted bridges in this order:
 
 After a proof failure:
 - run `moon prove <pkg>`
-- inspect `_build/verif/<pkg>/<pkg>.proof.json`
+- inspect `_build/verif/<name>.proof.json` for the root package, or `_build/verif/<dir>/<name>.proof.json` for a subpackage
 
 Classify the problem before editing:
 - missing arithmetic/index fact

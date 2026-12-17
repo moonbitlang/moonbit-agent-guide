@@ -34,24 +34,15 @@ Avoid local cleanups (renaming, pattern matching) until the high-level structure
 Treat files in MoonBit as organizational units; move code freely within a package as long as each file stays focused on one concept.
 
 ### Splitting Packages
-When spinning off package `A` into `A` and `B`:
+When moving `f` from package `a` to package `b`:
 
-1. Create the new package and re-export temporarily:
+1. Move the implementation to `b` and make `f` public. Check that `b` can build without importing `a`.
+2. Import `b` in `a/moon.pkg`. Keep callers of `@a.f` working with a temporary re-export in `a`:
    ```mbt
-   // In package B
-   using @A { ... }  // re-export A's APIs
+   pub using @b { f }
    ```
-   Ensure `moon check` passes before proceeding.
-
-2. Find and update all call sites:
-   ```bash
-   moon ide find-references <symbol>
-   ```
-   Replace bare `f` with `@B.f`.
-
-3. Remove the `use` statement once all call sites are updated.
-
-4. Audit and remove newly-unused `pub` APIs from both packages.
+3. Use `moon ide find-references` to locate callers. Add their imports of `b` and change calls to `@b.f`.
+4. Remove the re-export only when compatibility allows and all callers have migrated. Run `moon check` and `moon test` at each step.
 
 ### Guidelines
 - Prefer acyclic dependencies: lower-level packages should not import higher-level ones.
@@ -167,10 +158,10 @@ match s {
 ```
 #### Char literal matching
 
-Use char literal overloading for `Char`, `UInt16`, and `Int`; the examples below rely on it. This is handy when matching `String` indexing results (`UInt16`) against a char range.
+Use char literal overloading for `Char`, `UInt16`, and `Int32`; the examples below rely on it. This is handy when matching `String` indexing results (`UInt16`) against a char range.
 ```mbt
 test {
-  let a_int : Int = 'b'
+  let a_int : Int32 = 'b'
   if (a_int is 'a'..<'z') { () } else { () }
   let a_u16 : UInt16 = 'b'
   if (a_u16 is 'a'..<'z') { () } else { () }
@@ -246,26 +237,28 @@ for i in 0..<len {
 ```
 
 
-## Loop Specs (Dafny-Style Comments)
-- Add specs for functional-state loops.
-- Skip invariants for simple `for x in xs` loops.
-- Add TODO when a decreases clause is unclear (possible bug).
+## Loop contracts
 
-Example:
+Update immutable loop state with `continue`. For proof-carrying loops, express
+bounds and progress with `proof_invariant`. Use `proof_yield` when the proof needs
+a postcondition on the non-`Unit` result. See `moonbit-proof` for verification.
+
 ```mbt
-for i = 0, acc = 0; i < xs.length(); {
-  acc = acc + xs[i]
-  i = i + 1
-} nobreak { acc }
-where {
-  invariant: 0 <= i <= xs.length(),
-  reasoning: (
-    #| ... rigorous explanation ...
-    #| ...
-  )
+///|
+pub fn sum(xs : FixedArray[Int32]) -> Int32 {
+  for i = 0, acc = 0; i < xs.length(); {
+    continue i + 1, acc + xs[i]
+  } nobreak {
+    acc
+  } where {
+    proof_invariant: 0 <= i,
+    proof_invariant: i <= xs.length(),
+    proof_reasoning: (
+      #| Each iteration consumes one element and advances i by one.
+    ),
+  }
 }
 ```
-
 
 ### Tests and Docs
 - Prefer black-box tests in `*_test.mbt` or `*.mbt.md`.
@@ -282,7 +275,7 @@ Example:
 ///   inspect(last([1, 2, 3]), content="3")
 /// }
 /// ```
-pub fn last(xs : Array[Int]) -> Int { ... }
+pub fn last(xs : Array[Int32]) -> Int32 { xs[xs.length() - 1] }
 ```
 
 ## Coverage-Driven Refactors
@@ -302,7 +295,8 @@ moon ide doc "<query>"
 moon ide outline <dir|file>
 moon ide find-references <symbol>
 moon ide peek-def <symbol>
-moon ide rename <symbol> <new_name>
+moon ide rename <symbol> <new_name> [--loc path:line:col]  # preview edits
+moon ide rename <symbol> <new_name> --apply                # write edits
 moon ide analyze [path]
 moon check
 moon test
@@ -310,7 +304,7 @@ moon info
 ```
 Use these commands for reliable refactoring.
 
-Example: spinning off `package_b` from `package_a`.
+Example: qualify names that `package_b` imports for its own use.
 
 Temporary import in `package_b`:
 ```mbt

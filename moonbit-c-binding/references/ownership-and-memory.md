@@ -11,7 +11,7 @@ transfers to C. C must call `moonbit_decref()` when done. Leaving parameters
 without an ownership annotation is deprecated — new code should use
 `#owned(param)` explicitly.
 
-**Primitives** (`Int`, `UInt`, `Bool`, `Double`, `Int64`, `UInt64`, `Byte`,
+**Primitives** (`Int32`, `UInt32`, `Bool`, `Double`, `Int64`, `UInt64`, `Byte`,
 `Float`): passed by value. No ownership concerns — no annotation needed.
 
 **GC-managed objects** (`Bytes`, `String`, `FixedArray[T]`, external objects,
@@ -78,16 +78,16 @@ the cell — it only writes into it.
 ///|
 #borrow(major, minor, patch)
 extern "C" fn __llvm_get_version(
-  major : Ref[UInt],
-  minor : Ref[UInt],
-  patch : Ref[UInt],
+  major : Ref[UInt32],
+  minor : Ref[UInt32],
+  patch : Ref[UInt32],
 ) = "LLVMGetVersion"
 
 ///|
-pub fn llvm_get_version() -> (UInt, UInt, UInt) {
-  let major = Ref::new(0U)
-  let minor = Ref::new(0U)
-  let patch = Ref::new(0U)
+pub fn llvm_get_version() -> (UInt32, UInt32, UInt32) {
+  let major = Ref(0U)
+  let minor = Ref(0U)
+  let patch = Ref(0U)
   __llvm_get_version(major, minor, patch)
   (major.val, minor.val, patch.val)
 }

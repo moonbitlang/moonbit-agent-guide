@@ -7,9 +7,9 @@ Callbacks in C usually have the following two forms:
 
 ## Function pointer with callback data.
 
-In this case, you should use the "FuncRef + Callback" trick. By doing the
-trampoline on the MoonBit side, you are free from managing the lifetime of the
-closure yourself.
+These wrappers assume C calls the trampoline synchronously and never stores
+the borrowed closure. If C retains callback data, keep an owned reference
+until the callback is unregistered. See [ownership and memory](ownership-and-memory.md).
 
 **C library signature:**
 
@@ -20,6 +20,7 @@ void register_callback(void (*callback)(void*), void *data);
 **MoonBit wrapper:**
 
 ```moonbit
+#borrow(closure)
 extern "c" fn register_callback_ffi(
   call_closure : FuncRef[(() -> Unit) -> Unit],
   closure : () -> Unit
@@ -37,19 +38,19 @@ pub fn register_callback(callback : () -> Unit) -> Unit {
 - The second parameter is the actual closure you want to pass
 - The C function calls your closed function with the data parameter, which
   effectively performs partial application
-- This works with any C API that supports callback data (e.g., `void
-  *user_data`, `void *ctx`, `void *payload`)
+- Match the argument order and calling convention of the C callback.
 
 **Example with parameters:**
 
 ```moonbit
 // C signature: void process_items(int (*callback)(void*, int), void *data);
+#borrow(closure)
 extern "c" fn process_items_ffi(
-  call_closure : FuncRef[(Int -> Int, Int) -> Int],
-  closure : Int -> Int
+  call_closure : FuncRef[((Int32) -> Int32, Int32) -> Int32],
+  closure : (Int32) -> Int32
 ) = "process_items"
 
-pub fn process_items(callback : Int -> Int) -> Unit {
+pub fn process_items(callback : (Int32) -> Int32) -> Unit {
   process_items_ffi(fn(f, x) { f(x) }, callback)
 }
 ```
@@ -69,9 +70,9 @@ void (*signal(int sig, void (*func)(int)))(int);
 
 ```moonbit
 pub extern "c" fn signal(
-  signal : Int,
-  callback : FuncRef[(Int) -> Unit]
-) -> FuncRef[(Int) -> Unit] = "moonbit_signal"
+  signal : Int32,
+  callback : FuncRef[(Int32) -> Unit]
+) -> FuncRef[(Int32) -> Unit] = "moonbit_signal"
 ```
 
 Use `FuncRef` for plain function references; use the closure-as-callback pattern

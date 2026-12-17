@@ -41,11 +41,14 @@ No copying needed.
 Include only headers in the stub and supply linker flags in `moon.pkg`:
 
 ```moonbit
-link(
-  native(
-    "cc-flags": "-I/path/to/include",
-    "cc-link-flags": "-L/path/to/lib -lmylib",
-  )
+pkgtype(kind: "library")
+options(
+  link: {
+    "native": {
+      "stub-cc-flags": "-I/path/to/include",
+      "cc-link-flags": "-L/path/to/lib -lmylib",
+    },
+  },
 )
 ```
 
@@ -113,5 +116,5 @@ relevant code is included.
 ### Updating `moon.pkg`
 
 When a library has many source files, the script should also update the
-`native-stub` array in `moon.pkg.json` programmatically to stay in sync with the
+`native-stub` array in `moon.pkg` programmatically to stay in sync with the
 files on disk.

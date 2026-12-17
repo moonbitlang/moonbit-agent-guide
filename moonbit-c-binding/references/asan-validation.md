@@ -35,16 +35,14 @@ python3 scripts/run-asan.py \
   --pkg main/moon.pkg
 ```
 
-The `--pkg` argument accepts both `moon.pkg` (DSL format) and `moon.pkg.json`
-(JSON format). If the specified file doesn't exist, the script tries the other
-format automatically.
+Pass `moon.pkg` on RC2. Migrate legacy JSON manifests with `moon fmt` first.
+The helper retains JSON support for older toolchains.
 
 Note for multiple packages, you need to include all packages with `native-stub`
 and all entry packages. A package is an entry package if:
 
-1. It is configured to be a main package, that is `is-main` set to true in
-   `moon.pkg`/`moon.pkg.json`.
-2. It contains tests.
+1. Its `moon.pkg` declares `pkgtype(kind: "executable")`.
+2. It contains a test file, an inline test, or a documentation test.
 
 ---
 
@@ -71,7 +69,7 @@ patches, and restores them in a `try/finally` block:
 | `stub-cc-flags` | **Append** the same flags to existing value | Instruments C stub files (preserves `-I`, `-D` flags) |
 
 Patch `stub-cc-flags` on all packages with `native-stub` (unconditionally safe to
-patch all packages). Patch `cc-flags` on all entry packages (`is-main` or test).
+patch all packages). Patch `cc-flags` on all entry packages (executable or test).
 
 ### Environment variables
 
