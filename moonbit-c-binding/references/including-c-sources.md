@@ -116,5 +116,5 @@ relevant code is included.
 ### Updating `moon.pkg`
 
 When a library has many source files, the script should also update the
-`native-stub` array in `moon.pkg` programmatically to stay in sync with the
-files on disk.
+`"native-stub"` array inside `options(...)` in `moon.pkg` programmatically to
+stay in sync with the files on disk.

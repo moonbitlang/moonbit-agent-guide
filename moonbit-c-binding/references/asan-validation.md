@@ -4,133 +4,149 @@ Reference for detecting memory bugs in C stub code using AddressSanitizer.
 
 ## Why ASan Matters
 
-C bindings introduce manual memory management invisible to MoonBit's GC. These bugs
-silently corrupt memory or leak resources. ASan catches them at runtime:
+C bindings introduce manual memory management invisible to MoonBit's GC. These
+bugs silently corrupt memory or leak resources. ASan catches them at runtime:
 
 | Bug Class | Typical Cause in Bindings |
 |---|---|
 | Use-after-free | Accessing a C object after its finalizer ran |
 | Double-free | Calling `moonbit_decref` on an already-released object |
-| Memory leaks | Missing finalizer via `moonbit_make_external_object` |
+| Memory leaks | Missing finalizer via `moonbit_make_external_object` or missing `moonbit_decref` |
 | Buffer overflow | Wrong size passed to `moonbit_make_bytes` |
 | Use-after-return | Returning a pointer to a local C variable |
 
 ## Quick Start
 
-The skill includes `scripts/run-asan.py` which automates the full workflow.
-It also works in CI environments.
+Combine two native build controls:
 
-Single package:
+1. **`MOONBIT_ALLOCATOR=system`** — builds the runtime against libc
+   `malloc`/`free` (so ASan/LSan tracks every allocation rather than bundled
+   mimalloc).
+2. **`MOON_CC` wrapper + `MOON_AR` + `--release`** — injects `-g -fsanitize=address -fno-omit-frame-pointer`
+   into every C compile and link step across C stubs, the runtime, and
+   MoonBit-generated C code. (In default debug mode, `moonc` may emit native
+   object files directly, instrumenting stubs and runtime only; `--release`
+   routes generated C through `MOON_CC` as well.)
 
-```bash
-python3 scripts/run-asan.py --repo-root <project-root> --pkg moon.pkg
+Create a tiny compiler wrapper (e.g. `/tmp/asan-cc`):
+
+```sh
+cat > /tmp/asan-cc <<'EOF'
+#!/bin/sh
+CC="${ASAN_REAL_CC:-cc}"
+case " $* " in
+  *" -dumpmachine "*|*" --version "*|*" -v "*) exec "$CC" "$@" ;;
+  *) exec "$CC" -g -fsanitize=address -fno-omit-frame-pointer "$@" ;;
+esac
+EOF
+chmod +x /tmp/asan-cc
 ```
 
-Multiple packages:
+Run tests with an isolated `--target-dir` so ASan artifacts do not pollute
+normal `_build` caches:
 
-```bash
-python3 scripts/run-asan.py \
-  --repo-root <project-root> \
-  --pkg moon.pkg \
-  --pkg main/moon.pkg
+```sh
+MOON_CC=/tmp/asan-cc \
+MOON_AR="$(which ar)" \
+MOONBIT_ALLOCATOR=system \
+ASAN_OPTIONS="detect_leaks=1:fast_unwind_on_malloc=0" \
+moon test --target native --release -v --target-dir _build-asan
 ```
 
-Pass `moon.pkg` on RC2. Migrate legacy JSON manifests with `moon fmt` first.
-The helper retains JSON support for older toolchains.
+If your project root has a `.lsan-suppressions` file, also pass:
 
-Note for multiple packages, you need to include all packages with `native-stub`
-and all entry packages. A package is an entry package if:
+```sh
+LSAN_OPTIONS="suppressions=$PWD/.lsan-suppressions"
+```
 
-1. Its `moon.pkg` declares `pkgtype(kind: "executable")`.
-2. It contains a test file, an inline test, or a documentation test.
+*(Only set `LSAN_OPTIONS` when the file exists — LeakSanitizer aborts on a missing suppressions file.)*
 
----
+### Why `MOON_CC` + `MOON_AR`?
 
-## How It Works
+- `MOON_CC` expects a single executable path (not a command with flags), so a
+  wrapper script cleanly passes `-fsanitize=address` to both compilation and
+  linking across all packages.
+- `MOON_CC` also bypasses TCC automatically.
+- `moon` resolves the archiver next to `MOON_CC` unless `MOON_AR` is set, so
+  pass `MOON_AR="$(which ar)"` (on macOS, `/usr/bin/ar`). `MOON_AR` is only
+  honored when `MOON_CC` is set.
+- `fast_unwind_on_malloc=0` in `ASAN_OPTIONS` gives fuller, more accurate stack
+  traces through C stubs.
 
-The script combines two mechanisms. Understanding them is also useful for
-manual setup or debugging.
+### Alternative: Per-Package `moon.pkg` Flags
 
-### 1. Disable mimalloc
+For a quick single-package check without a wrapper script, temporarily add ASan
+flags to `options(link: { "native": { ... } })` and still pass
+`MOONBIT_ALLOCATOR=system`:
 
-MoonBit bundles mimalloc as its allocator via `libmoonbitrun.o`. mimalloc
-intercepts `malloc`/`free`, preventing ASan from tracking allocations. The
-script replaces `libmoonbitrun.o` with an empty compiled object and restores
-it afterward. Pass `--no-disable-mimalloc` to skip this step.
+```moonbit
+pkgtype(kind: "library")
+options(
+  "native-stub": ["stub.c"],
+  link: {
+    "native": {
+      "cc-flags": "-g -fsanitize=address -fno-omit-frame-pointer",
+      "cc-link-flags": "-fsanitize=address",
+      "stub-cc-flags": "-g -fsanitize=address -fno-omit-frame-pointer",
+    },
+  },
+)
+```
 
-### 2. Package config patching
+```sh
+MOONBIT_ALLOCATOR=system \
+ASAN_OPTIONS="detect_leaks=1:fast_unwind_on_malloc=0" \
+moon test --target native --release -v --target-dir _build-asan
+```
 
-ASan flags must be injected into package config files. The script snapshots,
-patches, and restores them in a `try/finally` block:
-
-| Field | How it's patched | Why |
-|---|---|---|
-| `cc-flags` | Set to `-g -fsanitize=address -fno-omit-frame-pointer` | Instruments MoonBit-generated C code |
-| `stub-cc-flags` | **Append** the same flags to existing value | Instruments C stub files (preserves `-I`, `-D` flags) |
-
-Patch `stub-cc-flags` on all packages with `native-stub` (unconditionally safe to
-patch all packages). Patch `cc-flags` on all entry packages (executable or test).
-
-### Environment variables
-
-The script sets:
-
-- `ASAN_OPTIONS="detect_leaks=<0|1>:fast_unwind_on_malloc=0"` — enables ASan
-  and (where supported) LSan leak detection. `fast_unwind_on_malloc=0`
-  produces more accurate stack traces.
-- `LSAN_OPTIONS="suppressions=<path>"` — if a `.lsan-suppressions` file exists
-  at the project root, it is passed to LSan (see Leak Suppressions below).
+For multi-package repos using `moon.pkg` flags, add `stub-cc-flags` to every
+package with `native-stub` and `cc-flags`/`cc-link-flags` to every entry
+package (`pkgtype(kind: "executable")` or packages with test files, inline
+tests, or documentation tests). Preserve existing `-I`/`-D` flags and revert
+the `moon.pkg` edits afterward.
 
 ---
 
 ## Platform Setup
 
-### macOS
-
-**Homebrew LLVM** (preferred) — supports both ASan and LSan (leak detection).
-The script probes `llvm`, `llvm@18`, `llvm@19`, `llvm@15`, `llvm@13`
-automatically. Install with `brew install llvm`.
-
-**System clang (Xcode 15+)** (fallback) — supports ASan but **not** LSan.
-Leak detection is disabled (`detect_leaks=0`).
-
-**Compiler override via `MOON_CC` + `MOON_AR`:** On macOS, the script sets
-`MOON_CC` and `MOON_AR` to use Homebrew LLVM explicitly, because Apple Clang
-does not support LeakSanitizer. This override is only needed on macOS — on
-Linux, the system compiler supports ASan natively and when `cc-flags` is
-present, tcc is disabled automatically.
-
-Key constraints:
-
-- `MOON_CC` accepts a compiler **path only** (e.g., `/opt/homebrew/opt/llvm/bin/clang`).
-  Flags like `-fsanitize=address` cannot be included — moon treats the value
-  as a single executable path.
-- `MOON_AR` is **ignored** unless `MOON_CC` is also set.
-- On macOS, moon derives `ar` from the compiler path. Homebrew LLVM has
-  `llvm-ar` but not `ar`, so `MOON_AR=/usr/bin/ar` is needed.
-
 ### Linux
 
-System `gcc` or `clang` on most distributions includes ASan out of the box.
-On minimal images, install `libasan` (e.g., `apt-get install libasan6`).
+System `gcc` or `clang` on most distributions includes ASan and LSan out of the
+box. On minimal container images, install `libasan` (e.g. `apt-get install libasan6`
+or the version matching your `gcc`).
+
+### macOS
+
+- **Homebrew LLVM (preferred)** — supports both ASan and LSan (leak detection).
+  Install with `brew install llvm`, then run with:
+
+  ```sh
+  ASAN_REAL_CC="$(brew --prefix llvm)/bin/clang" \
+  MOON_CC=/tmp/asan-cc \
+  MOON_AR=/usr/bin/ar \
+  MOONBIT_ALLOCATOR=system \
+  ASAN_OPTIONS="detect_leaks=1:fast_unwind_on_malloc=0" \
+  moon test --target native --release -v --target-dir _build-asan
+  ```
+
+  Add `LSAN_OPTIONS="suppressions=$PWD/.lsan-suppressions"` only if you have a
+  `.lsan-suppressions` file in the project root.
+
+- **System clang (Xcode 15+, fallback)** — supports ASan but **not** LSan.
+  Use `ASAN_OPTIONS="detect_leaks=0:fast_unwind_on_malloc=0"`.
 
 ### Windows
 
-Use `cl.exe` with `/Z7 /fsanitize=address` for compilation. To disable
-mimalloc manually:
-
-```powershell
-echo "" >dummy_libmoonbitrun.c
-$moon_home = if ($env:MOON_HOME) { $env:MOON_HOME } else { "$env:USERPROFILE\.moon" }
-$out_path = Convert-Path "$moon_home\lib\libmoonbitrun.o"
-cl.exe dummy_libmoonbitrun.c /c /Fo: $out_path
-```
+Use MSVC `cl.exe` with `/Z7 /fsanitize=address` in `cc-flags` and
+`stub-cc-flags` (and `ASAN_OPTIONS="detect_leaks=0"`). `moon` never links
+mimalloc into MSVC builds, so no allocator override is needed; for non-MSVC
+toolchains, set `$env:MOONBIT_ALLOCATOR = "system"`.
 
 ---
 
 ## Leak Suppressions
 
-macOS system libraries (libobjc, libdispatch, dyld) have known leaks that
+macOS system libraries (`libobjc`, `libdispatch`, `dyld`) have known leaks that
 trigger false positives. Place `.lsan-suppressions` at the project root:
 
 ```plaintext
@@ -139,12 +155,9 @@ leak:_objc_init
 leak:libdispatch
 ```
 
-Each `leak:<pattern>` is matched against stack traces. If any frame matches,
-the leak is suppressed. The script passes the absolute path to
-`LSAN_OPTIONS` automatically.
-
-Only suppress leaks from system/third-party code you do not control. Never
-suppress leaks in your own C stub functions.
+Each `leak:<pattern>` is matched against stack traces; if any frame matches,
+the leak is suppressed. Only suppress leaks from system or third-party
+libraries you do not control — never suppress leaks in your own C stubs.
 
 ---
 
@@ -152,23 +165,26 @@ suppress leaks in your own C stub functions.
 
 ### heap-use-after-free
 
-Object was freed but still accessed. Check finalizer order and that `moonbit_decref`
-is not called too early. Verify raw C pointers do not outlive the MoonBit wrapper.
+Object was freed but still accessed. Check finalizer order and that
+`moonbit_decref` is not called too early. Verify raw C pointers do not outlive
+the MoonBit wrapper.
 
 ### double-free
 
-Same pointer freed twice. Ensure each C resource has exactly one owner. Check that
-`moonbit_decref` is not called on already-released objects.
+Same pointer freed twice. Ensure each C resource has exactly one owner. Check
+that `moonbit_decref` is not called on already-released objects.
 
 ### heap-buffer-overflow
 
-Writing past allocated buffer. Check `moonbit_make_bytes` and `moonbit_make_int32_array`
-size calculations, especially byte-count vs element-count conversions.
+Writing past an allocated buffer. Check `moonbit_make_bytes` and
+`moonbit_make_int32_array` size calculations, especially byte-count vs
+element-count conversions.
 
 ### detected memory leaks
 
 C allocations not freed. Verify every C allocation is wrapped with
-`moonbit_make_external_object` so a finalizer is registered for cleanup.
+`moonbit_make_external_object` (with a finalizer) and every `#owned` parameter
+or `moonbit_incref` has a matching `moonbit_decref`.
 
 ### Fix Workflow
 
