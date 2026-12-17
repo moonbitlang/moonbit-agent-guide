@@ -37,8 +37,8 @@ Map C types to MoonBit types before writing any declarations.
 
 | C Type | MoonBit Type | Notes |
 |---|---|---|
-| `int`, `int32_t` | `Int` | 32-bit signed |
-| `uint32_t` | `UInt` | 32-bit unsigned |
+| `int`, `int32_t` | `Int32` | 32-bit signed |
+| `uint32_t` | `UInt32` | 32-bit unsigned |
 | `int64_t` | `Int64` | 64-bit signed |
 | `uint64_t` | `UInt64` | 64-bit unsigned |
 | `float` | `Float` | 32-bit float |
@@ -52,9 +52,9 @@ Map C types to MoonBit types before writing any declarations.
 | `const char *` (UTF-8 string) | `Bytes` | Null-terminated by runtime; pass directly to C |
 | `struct *` (small, no cleanup) | `struct Foo(Bytes)` | Value-as-Bytes pattern |
 | `struct *` (needs cleanup) | `type Foo` (opaque) | External object with finalizer |
-| `int` (enum/flags) | `UInt`, `Int`, or constant `enum` | `enum Foo { A = 0; B = 1; C = 10 }` maps to `int32_t` |
+| `int` (enum/flags) | `UInt32`, `Int32`, or constant `enum` | `enum Foo { A = 0; B = 1; C = 10 }` maps to `int32_t` |
 | callback function pointer | `FuncRef[...]` or closure | See @references/callbacks.md |
-| output `int *` | `Ref[Int]` | Borrow the Ref |
+| output `int *` | `Ref[Int32]` | Borrow the Ref |
 
 ## Workflow
 
@@ -62,14 +62,14 @@ Follow these 4 phases in order.
 
 ### Phase 1: Project Setup
 
-Set up `moon.mod.json` and `moon.pkg` for native compilation.
+Use `moon.mod` and `moon.pkg` for native compilation. For a project with legacy
+JSON manifests, run `moon fmt` and review the migration before building.
 
-**Module configuration (`moon.mod.json`):** Add `"preferred-target": "native"` so that `moon build`, `moon test`, and `moon run` default to the native backend:
+**Module configuration (`moon.mod`)**
 
-```json
-{
-  "preferred-target": "native"
-}
+```moonbit
+name = "username/bindings"
+preferred_target = "native"
 ```
 
 **Package configuration (`moon.pkg`):**
@@ -89,12 +89,12 @@ options(
 |---|---|
 | `"native-stub"` | C source files to compile. Must be in the same directory as `moon.pkg`. |
 | `targets` | Gate `.mbt` files to backends: `"ffi.mbt": ["native"]` |
-| `link(native("cc-flags": ...))` | Compile flags (`-I`, `-D`). Only for system libraries. |
-| `link(native("cc-link-flags": ...))` | Linker flags (`-L`, `-l`). Only for system libraries. |
-| `link(native("stub-cc-flags": ...))` | Compile flags for stub files only |
-| `link(native(exports: ...))` | Export MoonBit functions to C (reverse direction) |
+| `link.native.cc-flags` | Compile flags (`-I`, `-D`). Only for system libraries. |
+| `link.native.cc-link-flags` | Linker flags (`-L`, `-l`). Only for system libraries. |
+| `link.native.stub-cc-flags` | Compile flags for stub files only |
+| `pkgtype(kind: "foreign_library")` and `#export_name` | Export MoonBit functions to C (reverse direction) |
 
-> **Warning — `supported-targets`:** Avoid `supported-targets: ["native"]`. It prevents downstream packages from building on other targets. Use `targets` to gate individual files instead.
+Use `supported_targets = "native"` for a native-only package. In a portable package, gate individual files with `targets` and provide implementations for the other supported backends.
 
 > **Warning — `cc`/`cc-flags` portability:** Setting `cc` disables TCC for debug builds. Setting `cc-flags` with `-I`/`-L` breaks Windows portability. Only set these for system libraries.
 
@@ -172,7 +172,7 @@ No C stub wrapper or `moonbit_make_external_object` is needed — the MoonBit ex
 Rules:
 
 - Annotate every non-primitive parameter as `#borrow` or `#owned`.
-- Primitives (`Int`, `UInt`, `Bool`, `Double`, etc.) are passed by value — no annotation needed.
+- Primitives (`Int32`, `UInt32`, `Bool`, `Double`, etc.) are passed by value — no annotation needed.
 - If unsure whether C stores a reference, do NOT use `#borrow`.
 - Use `Ref[T]` with `#borrow` for output parameters where C writes a value back.
 
@@ -196,7 +196,7 @@ moonbit_bytes_t moonbit_get_name(void *handle) {
 
 ```mbt nocheck
 // MoonBit side: decode UTF-8 Bytes to String
-// Requires import "moonbitlang/core/encoding/utf8" in moon.pkg
+// In moon.pkg: import { "moonbitlang/core/encoding/utf8" }
 ///|
 pub fn get_name(handle : Handle) -> String {
   @utf8.decode_lossy(get_name_ffi(handle))
@@ -228,7 +228,7 @@ struct Settings(Bytes)  // backed by GC-managed Bytes, no finalizer
 | `Moonbit_array_length(arr)` | Length of GC-managed array or Bytes |
 | `MOONBIT_FFI_EXPORT` | Required macro on all exported functions |
 
-For the full API, read `$MOON_HOME/lib/moonbit.h` (default `MOON_HOME` is `~/.moon`).
+For the full API, read `$MOON_HOME/include/moonbit.h` (default `MOON_HOME` is `~/.moon`).
 
 ### Phase 3: MoonBit API
 
@@ -265,7 +265,7 @@ pub fn Parser::set_language(self : Parser, language : Language) -> Bool {
 
 ```mbt nocheck
 ///|
-pub fn result_from_status(status : Int) -> Unit raise {
+pub fn result_from_status(status : Int32) -> Unit raise {
   if status < 0 {
     raise MyLibError(status)
   }

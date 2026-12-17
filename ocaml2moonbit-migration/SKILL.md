@@ -7,7 +7,7 @@ description: Guide for migrating OCaml projects, libraries, modules, and test su
 
 Port behavior, data invariants, and public contracts first. Translate syntax only after the source semantics are classified. The most common porting bug is silently coercing OCaml `string` (a byte sequence) into MoonBit `String` (UTF-16 text); classify every field by meaning before choosing a type.
 
-When in doubt, probe with `moon run -c '...'`. Probes in this guide were verified on `moon 0.1.20260512`-class toolchains; rerun the relevant probe if the local toolchain is newer and the behavior is load-bearing.
+These probes target MoonBit 1.0 RC2. Check `moon version --all` and rerun a probe when a port depends on the exact behavior.
 
 ## Migration Workflow
 
@@ -25,7 +25,7 @@ When in doubt, probe with `moon run -c '...'`. Probes in this guide were verifie
 | binary payload, file contents, compressed/encrypted/checksummed data, parser input | `Bytes` or `BytesView` |
 | human-readable text, diagnostics, labels that are truly Unicode | `String` |
 | single byte with known 0..255 range | `Byte` |
-| indexes, counts, small identifiers, deliberate signed 32-bit wrapping | `Int` |
+| indexes, counts, small identifiers, deliberate signed 32-bit wrapping | `Int32` |
 | file offsets, serialized positions, large object numbers | `Int64` or `UInt64` |
 | OCaml `array` with fixed length | `FixedArray[T]` |
 | mutable growable builder | `Array[T]` |
@@ -38,11 +38,11 @@ When in doubt, probe with `moon run -c '...'`. Probes in this guide were verifie
 | OCaml record | `struct`, with `{ ..old, field: value }` for immutable update |
 | OCaml exception flow | `suberror` plus checked `raise` |
 | lazy/deferred state | `Lazy[T]` |
-| OCaml `int32` needing wrapping | `Int` |
+| OCaml `int32` needing wrapping | `Int32` |
 | OCaml `int32` needing wide arithmetic | `Int64` or `UInt64` |
 | OCaml `float` | `Double` |
 
-There is no `Int32` type in the current toolchain.
+Use explicit widths for binary formats. RC2 also accepts the aliases `Int` and `UInt`.
 
 ## Bytes vs String
 
@@ -81,13 +81,13 @@ moon run -c 'fn main { let source : Array[Byte] = [1, 2]; let bytes = Bytes::fro
 `Bytes::from_array` produces an immutable owned `Bytes`. Mutating the source array afterwards does not affect the frozen value. Port OCaml `Bytes` mutators either as `BytesView -> Bytes` transforms, or keep state in `Array[Byte]`/`FixedArray[Byte]` until the final freeze.
 
 ```sh
-moon run -c 'fn main { let empty = Bytes::new(0); let zeros = Bytes::new(2); println(empty.length()); println(zeros.length()); println(zeros[0].to_int()) }'
+moon run -c 'fn main { let empty = Bytes::make(0, 0); let zeros = Bytes::make(2, 0); println(empty.length()); println(zeros.length()); println(zeros[0].to_int()) }'
 # 0
 # 2
 # 0
 ```
 
-`Bytes::new(length)` always zero-fills and requires an explicit length. Use it where OCaml `Bytes.empty` or `Bytes.make len '\000'` would have appeared.
+`Bytes::make(length, 0)` creates a zero-filled byte sequence. Use it where OCaml `Bytes.empty` or `Bytes.make len '\000'` would have appeared.
 
 `Bytes::copy` is deprecated because `Bytes` is immutable. When a port must materialize a fresh physical copy (e.g. to preserve an OCaml promise that no buffer is shared), use `Bytes::makei(len, i => src[i])`.
 
@@ -102,13 +102,18 @@ moon run -c $'let cached_filter = b"/Filter"\nfn main { let b = b"PDF"; println(
 `b"..."` is a compile-time byte-string literal of type `Bytes`. Use it for ASCII format syntax (`b"/Filter"`, `b"PDF"`, etc.) — no `@ascii` import, no runtime call, no type annotation needed at top level. Reserve `@ascii.encode(text)` for `String → Bytes` conversion when the source is a dynamic `String`. Do not build binary file formats by `String` concatenation.
 
 ```sh
-moon run -c $'fn main { let buf = @buffer.new(); buf.write_bytes(b"PDF"); buf.write_byte(10); let bytes = buf.contents(); println(bytes.length()); println(bytes[0].to_int()); println(bytes[3].to_int()) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/buffer" }
+----
+fn main { let buf = @buffer.Buffer(); buf.write_bytesview(b"PDF"); buf.write_byte(10); let bytes = buf.to_bytes(); println(bytes.length()); println(bytes[0].to_int()); println(bytes[3].to_int()) }
+MBTX
 # 4
 # 80
 # 10
 ```
 
-The canonical MoonBit byte-builder is `@buffer.Buffer` (from `moonbitlang/core/buffer`). Construct with `@buffer.new()` (optionally `size_hint=N`), append static ASCII via `buf.write_bytes(b"...")`, single bytes via `buf.write_byte(n)`, dynamic text via `buf.write_bytes(@ascii.encode(text))`, binary payloads via `buf.write_bytes(view)`, then freeze with `buf.contents()`. Reserve `Array[Byte]` plus `Bytes::from_array` for cases that need random-access mutation of in-flight bytes; `Buffer` is the OCaml `Buffer.t` analogue.
+The canonical MoonBit byte-builder is `@buffer.Buffer` (from `moonbitlang/core/buffer`). Construct with `@buffer.Buffer()` (optionally `capacity=N`), append static ASCII via `buf.write_bytesview(b"...")`, single bytes via `buf.write_byte(n)`, dynamic text via `buf.write_bytesview(@ascii.encode(text))`, binary payloads via `buf.write_bytesview(view)`, then freeze with `buf.to_bytes()`. Reserve `Array[Byte]` plus `Bytes::from_array` for cases that need random-access mutation of in-flight bytes; `Buffer` is the OCaml `Buffer.t` analogue.
 
 ```sh
 moon run -c 'fn main { let s = "/UniJIS-UCS2-H"; println(s.has_prefix("/Uni")); println(s.contains("-UCS2-")); println(s.has_suffix("-H")); println(s[1:]); println(s[1:].to_owned()) }'
@@ -151,7 +156,7 @@ NUL (`0`) and form-feed (`12`) are ordinary bytes in `Bytes`/`BytesView`. Port O
 ## Integers
 
 ```sh
-moon run -c 'fn main { let (b, u, u16, i64, u64) : (Byte, UInt, UInt16, Int64, UInt64) = (255, 7, 65535, 42, 42); println(b.to_int()); println(u.to_string()); println(u16.to_int()); println(i64.to_string()); println(u64.to_string()) }'
+moon run -c 'fn main { let (b, u, u16, i64, u64) : (Byte, UInt32, UInt16, Int64, UInt64) = (255, 7, 65535, 42, 42); println(b.to_int()); println(u.to_string()); println(u16.to_int()); println(i64.to_string()); println(u64.to_string()) }'
 # 255
 # 7
 # 65535
@@ -159,7 +164,7 @@ moon run -c 'fn main { let (b, u, u16, i64, u64) : (Byte, UInt, UInt16, Int64, U
 # 42
 ```
 
-Scalar types: `Byte`, `Int16`, `UInt16`, `Int`, `UInt`, `Int64`, `UInt64`, `Float`, `Double`. There is **no** `Int32`; use `Int` for deliberate signed 32-bit wrapping, or `Int64`/`UInt64` when an OCaml `int32` value must be represented without truncation. When calling a method on an integer literal, parenthesize: `(65).to_byte()`, not `65.to_byte()` — `65.` parses as the start of a float.
+Scalar types: `Byte`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`, `UInt64`, `Float`, `Double`. Use `Int32` for deliberate signed 32-bit wrapping, or `Int64`/`UInt64` when an OCaml `int32` value must be represented without truncation. When calling a method on an integer literal, parenthesize: `(65).to_byte()`, not `65.to_byte()` — `65.` parses as the start of a float.
 
 ```sh
 moon run -c 'fn main { let max = 2147483647; println(max + 1); println(1 << 31); println(0xF0 & 0x0F); println(0x80 >> 7); println(0xAA ^ 0xFF) }'
@@ -170,7 +175,7 @@ moon run -c 'fn main { let max = 2147483647; println(max + 1); println(1 << 31);
 # 85
 ```
 
-`Int` arithmetic wraps modulo 2^32 with signed interpretation. Symbolic operators map directly from OCaml: `&` (land), `|` (lor), `^` (lxor), `<<` (lsl), `>>` (right shift, arithmetic for signed).
+`Int32` arithmetic wraps modulo 2^32 with signed interpretation. Symbolic operators map directly from OCaml: `&` (land), `|` (lor), `^` (lxor), `<<` (lsl), `>>` (right shift, arithmetic for signed).
 
 ```sh
 moon run -c 'fn main { println((-8) >> 1); println(1 << 32); println(1 >> 32); let logical = ((-8).reinterpret_as_uint() >> 1).reinterpret_as_int(); println(logical) }'
@@ -180,16 +185,21 @@ moon run -c 'fn main { println((-8) >> 1); println(1 << 32); println(1 >> 32); l
 # 2147483644
 ```
 
-`Int` right shift is arithmetic, and shift counts are **masked to 5 bits**, so `1 << 32 == 1`. For OCaml `Int32.shift_right_logical`, reinterpret signed→unsigned, shift, reinterpret back. Numeric conversion (`.to_uint()`) is **not** the same as bit reinterpretation (`.reinterpret_as_uint()`).
+`Int32` right shift is arithmetic, and shift counts are **masked to 5 bits**, so `1 << 32 == 1`. For OCaml `Int32.shift_right_logical`, reinterpret signed→unsigned, shift, reinterpret back. Numeric conversion (`.to_uint()`) is **not** the same as bit reinterpretation (`.reinterpret_as_uint()`).
 
 ```sh
-moon run -c $'fn main { try @string.parse_int("2147483648") catch { _ => println(true) } noraise { _ => println(false) }; let mut value = 0; for digit in [50,49,52,55,52,56,51,54,52,56] { value = value * 10 + digit - 48 }; println(value); let mut wide = 0L; for digit in [50,49,52,55,52,56,51,54,52,56] { wide = wide * 10L + (digit - 48).to_int64() }; println(wide.to_string()) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/string" }
+----
+fn main { try @string.parse_int("2147483648") catch { _ => println(true) } noraise { _ => println(false) }; let mut value = 0; for digit in [50,49,52,55,52,56,51,54,52,56] { value = value * 10 + digit - 48 }; println(value); let mut wide = 0L; for digit in [50,49,52,55,52,56,51,54,52,56] { wide = wide * 10L + (digit - 48).to_int64() }; println(wide.to_string()) }
+MBTX
 # true
 # -2147483648
 # 2147483648
 ```
 
-`@string.parse_int` rejects out-of-range decimals, but handwritten digit accumulation in `Int` silently wraps. Accumulate offsets, lengths, object numbers, or serialized counters in `Int64`/`UInt64`; bounds-check before narrowing to `Int`. 
+`@string.parse_int` rejects out-of-range decimals, but handwritten digit accumulation in `Int32` silently wraps. Accumulate offsets, lengths, object numbers, or serialized counters in `Int64`/`UInt64`; bounds-check before narrowing to `Int32`.
 
 ```sh
 moon run -c 'fn main { println(0x8EA2A1A1 < 0); println(0x8EA2A1A1); println(0x7FFFFFFF < 0x8EA2A1A1); println((-1) % 256) }'
@@ -199,26 +209,26 @@ moon run -c 'fn main { println(0x8EA2A1A1 < 0); println(0x8EA2A1A1); println(0x7
 # -1
 ```
 
-`Int` literals above `0x7FFFFFFF` are negative. A table sorted by unsigned byte order is **not** sorted for signed `Int` comparison — compare through `UInt` (`reinterpret_as_uint`) or store as `Int64`/`UInt64`. `%` preserves the sign of the left operand; normalize `(a - b) mod 256` style expressions into `0..255` before converting to `Byte`. For byte-codec arithmetic that multiplies by large radices, promote `Byte` to `UInt64`; `UInt64::to_int()` truncates to signed 32 bits for large values.
+`Int32` literals above `0x7FFFFFFF` are negative. A table sorted by unsigned byte order is **not** sorted for signed `Int32` comparison — compare through `UInt32` (`reinterpret_as_uint`) or store as `Int64`/`UInt64`. `%` preserves the sign of the left operand; normalize `(a - b) mod 256` style expressions into `0..255` before converting to `Byte`. For byte-codec arithmetic that multiplies by large radices, promote `Byte` to `UInt64`; `UInt64::to_int()` truncates to signed 32 bits for large values.
 
 ```sh
-moon run -c 'fn rotr64(value : UInt64, bits : Int) -> UInt64 { (value >> bits) | (value << (64 - bits)) }
+moon run -c 'fn rotr64(value : UInt64, bits : Int32) -> UInt64 { (value >> bits) | (value << (64 - bits)) }
 fn main { let value : UInt64 = 0x0123456789abcdef; let full : UInt64 = UInt64::lnot(0); println(rotr64(value, 8).to_string()); println((full + (1 : UInt64)).to_string()); println(((0x80 : UInt64) >> 7).to_string()) }'
 # 17222085231038278605
 # 0
 # 1
 ```
 
-`UInt64` arithmetic wraps modulo 2^64. Unsigned right shifts are logical. Provide explicit `UInt64` context (`x : UInt64`) when the literal exceeds signed `Int` range.
+`UInt64` arithmetic wraps modulo 2^64. Unsigned right shifts are logical. Provide explicit `UInt64` context (`x : UInt64`) when the literal exceeds signed `Int32` range.
 
 ```sh
-moon run -c 'fn main { println(Int::lnot(0)); println((0x0F).lnot()); println((!true).to_string()) }'
+moon run -c 'fn main { println(Int32::lnot(0)); println((0x0F).lnot()); println((!true).to_string()) }'
 # -1
 # -16
 # false
 ```
 
-Bitwise complement: `Int::lnot(value)` or `value.lnot()`. Boolean negation: `!expr`. Do not port OCaml `not x` literally.
+Bitwise complement: `Int32::lnot(value)` or `value.lnot()`. Boolean negation: `!expr`. Do not port OCaml `not x` literally.
 
 ## Floats
 
@@ -229,7 +239,12 @@ print_endline (string_of_float infinity);;
 EOF
 # 2.
 # inf
-moon run -c 'fn main raise { println((2.0).to_string()); println((1.0 / 0.0).to_string()); let tiny : Double = @string.from_str("1e-10"); println(tiny.to_string()) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/string" }
+----
+fn main { println((2.0).to_string()); println((1.0 / 0.0).to_string()); let tiny : Double = @string.parse_double("1e-10"); println(tiny.to_string()) }
+MBTX
 # 2
 # Infinity
 # 1e-10
@@ -238,7 +253,12 @@ moon run -c 'fn main raise { println((2.0).to_string()); println((1.0 / 0.0).to_
 `Double::to_string()` is **not** a drop-in for OCaml `string_of_float` or `Printf "%.12g"`. Whole floats render as `2` (not `2.`); infinities render as `Infinity`/`-Infinity` (not `inf`/`-inf`); small values use scientific notation. When a digest, file format, or snapshot depends on the exact spelling, port the OCaml formatter as an explicit boundary function. Overflow produces `Infinity`; division by infinity produces `0`. Cover those edges with a probe when porting defensive `float` branches.
 
 ```sh
-moon run -c 'fn main { println(@math.pow(0.5, 2.0)); println((4.0).sqrt()); println((-3.0).abs()); println((5.5).mod(2.0)) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/math" }
+----
+fn main { println(@math.pow(0.5, 2.0)); println((4.0).sqrt()); println((-3.0).abs()); println((5.5).mod(2.0)) }
+MBTX
 # 0.25
 # 2
 # 3
@@ -253,15 +273,15 @@ Map OCaml variants to MoonBit `enum`. Derive `Debug`, `Eq` for types that will b
 
 ```sh
 moon run -c '#derive(Debug)
-enum E { A(Int) }
-fn E::value(self : E) -> Int { match self { A(n) => n } }
+enum E { A(Int32) }
+fn E::value(self : E) -> Int32 { match self { A(n) => n } }
 fn main { let value = A(7); println(value.value()) }'
 # 7
 ```
 
 ```sh
 moon run -c '#derive(Debug)
-enum E { A(Int); B(Int) }
+enum E { A(Int32); B(Int32) }
 fn main { let xs : Array[E] = [E::A(1), E::B(2)]; println(xs.length()) }'
 # 2
 ```
@@ -276,7 +296,7 @@ fn main { match choose(true) { ActiveSection => println("active"); NoneSection =
 ```
 
 ```sh
-moon run -c 'priv struct S { value : Int }
+moon run -c 'priv struct S { value : Int32 }
 fn make() -> S { { value: 1 } }
 fn main { let s = make(); println(s.value) }'
 # 1
@@ -286,7 +306,7 @@ Use `priv enum`/`priv struct` for internal helpers that should not appear in the
 
 ```sh
 moon run -c '#derive(Debug, Eq)
-struct S { a : Int; b : Int? }
+struct S { a : Int32; b : Int32? }
 fn main { let s = { a: 1, b: None }; let t = { ..s, b: Some(2) }; match t.b { Some(value) => println(value); None => println(0) } }'
 # 2
 ```
@@ -295,8 +315,8 @@ Record update is `{ ..old, field: value }`, the direct replacement for OCaml `{ 
 
 ```sh
 moon run -c '#derive(Debug)
-struct S { values : Int }
-fn make(values : Int) -> S? { Some({ values, }) }
+struct S { values : Int32 }
+fn make(values : Int32) -> S? { Some({ values, }) }
 fn main { println(make(7).unwrap().values) }'
 # 7
 ```
@@ -308,7 +328,7 @@ When an OCaml function returns a broad variant and later code relies on an infor
 ## Lookup Tables
 
 ```sh
-moon run -c 'fn range_lookup(ranges : ArrayView[(Int, Int, Int)], key : Int) -> Int? { for range in ranges { if key >= range.0 && key <= range.1 { return Some(range.2 + key - range.0) } }; None }
+moon run -c 'fn range_lookup(ranges : ArrayView[(Int32, Int32, Int32)], key : Int32) -> Int32? { for range in ranges { if key >= range.0 && key <= range.1 { return Some(range.2 + key - range.0) } }; None }
 fn main { let ranges = [(0x21, 0x23, 100), (0x30, 0x30, 200)]; println(range_lookup(ranges, 0x22).unwrap()); println(range_lookup(ranges, 0x24) is None) }'
 # 101
 # true
@@ -317,7 +337,7 @@ fn main { let ranges = [(0x21, 0x23, 100), (0x30, 0x30, 200)]; println(range_loo
 For large OCaml mapping tables, prefer compact `ArrayView`-accepted range tables (`(first, last, base)` plus small exception/sequence tables) over mechanically expanding every entry. Generated MoonBit sources stay smaller and native-target validation runs faster, with the same deterministic lookup behavior.
 
 ```sh
-moon run -c $'let table : ReadOnlyArray[Int?] = [for i in 0..<8 => if i == 5 { Some(10) } else { None }]\nfn lookup(i : Int) -> Int? { if i >= 0 && i < table.length() { table[i] } else { None } }\nfn main { println(lookup(5).unwrap()); println(lookup(0) == None); println(lookup(99) == None); println(table.length()) }'
+moon run -c $'let table : ReadOnlyArray[Int32?] = [for i in 0..<8 => if i == 5 { Some(10) } else { None }]\nfn lookup(i : Int32) -> Int32? { if i >= 0 && i < table.length() { table[i] } else { None } }\nfn main { println(lookup(5).unwrap()); println(lookup(0) == None); println(lookup(99) == None); println(table.length()) }'
 # 10
 # true
 # true
@@ -329,7 +349,7 @@ For dense lookup domains, define a private top-level `let table : ReadOnlyArray[
 ## Mutation, Refs, Arrays
 
 ```sh
-moon run -c $'fn first_sorted(xs : ArrayView[Int]) -> Int { let ys = xs.to_owned(); ys.sort(); ys[0] }\nfn main { let r : Ref[Int] = Ref::{ val: 0 }; r.val += 1; println(r.val); let fixed : FixedArray[Int] = [3, 1, 2]; let grow = [4, 2, 3]; println(first_sorted(fixed)); println(first_sorted(grow)); println(fixed[0]); println(grow[0]) }'
+moon run -c $'fn first_sorted(xs : ArrayView[Int32]) -> Int32 { let ys = xs.to_owned(); ys.sort(); ys[0] }\nfn main { let r : Ref[Int32] = Ref::{ val: 0 }; r.val += 1; println(r.val); let fixed : FixedArray[Int32] = [3, 1, 2]; let grow = [4, 2, 3]; println(first_sorted(fixed)); println(first_sorted(grow)); println(fixed[0]); println(grow[0]) }'
 # 1
 # 1
 # 2
@@ -346,10 +366,10 @@ moon run -c 'fn main { let xs = [(2, "b"), (1, "a")]; xs.sort_by(fn(a, b) { a.0.
 # 1
 ```
 
-`Array::sort_by` sorts in place with an `Int`-returning comparator. `Array::rev()` returns a reversed **copy** and leaves the original unchanged — useful when porting OCaml list-building code that conses in reverse and conditionally applies `List.rev`.
+`Array::sort_by` sorts in place with an `Int32`-returning comparator. `Array::rev()` returns a reversed **copy** and leaves the original unchanged — useful when porting OCaml list-building code that conses in reverse and conditionally applies `List.rev`.
 
 ```sh
-moon run -c $'fn main { let m : Map[Int, String] = Map([]); m[3] = "three"; m[1] = "one"; m[2] = "two"; for k, v in m { println("\\{k}=\\{v}") } }'
+moon run -c $'fn main { let m : Map[Int32, String] = Map([]); m[3] = "three"; m[1] = "one"; m[2] = "two"; for k, v in m { println("\\{k}=\\{v}") } }'
 # 3=three
 # 1=one
 # 2=two
@@ -362,16 +382,24 @@ For keyed lookup, prefer the built-in `Map[K, V]` — it is a **linked hashmap t
 OCaml exceptions (`Not_found`, `End_of_file`, `Invalid_argument`, domain errors) should not be copied as unchecked control flow.
 
 ```sh
-moon run -c $'suberror E\nfn make(flag : Bool) -> ((Int) -> Int?) raise E { if flag { raise E } else { fn(x) { Some(x) } } }\nfn main raise { println(make(false)(3).unwrap()) }'
+moon run -c $'suberror E\nfn make(flag : Bool) -> ((Int32) -> Int32?) raise E { if flag { raise E } else { fn(x) { Some(x) } } }\nfn main { println(make(false)(3).unwrap()) }'
 # 3
 ```
 
 ```sh
-moon run -c $'fn parse(s : String) -> Int raise { @string.parse_int(s) }\nfn helper() -> Int raise { parse("7") }\ntest "raising test body can propagate" { let value = parse("7"); @test.assert_eq(value, 7) }\nfn main raise { println(helper().to_string()) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/string" }
+----
+fn parse(s : String) -> Int32 raise { @string.parse_int(s) }
+fn helper() -> Int32 raise { parse("7") }
+test "raising test body can propagate" { let value = parse("7"); assert_eq(value, 7) }
+fn main { println(helper().to_string()) }
+MBTX
 # 7
 ```
 
-Define a project-level `suberror` once the first fallible functions are ported. Fallible functions declare `raise ProjectError` or plain `raise`. **`main` itself can be declared `fn main raise { ... }`**, which is the cleanest way to write probes and small entry points that call fallible APIs — no `try!` boilerplate. Inside a raising function, raising test helper, or `test` body, do not add explicit `try!` around every fallible call; checked errors propagate from those contexts automatically. Test helpers that can call `fail` must declare `raise`, even when only called from `test` blocks.
+Define a project-level `suberror` once the first fallible functions are ported. Fallible functions declare `raise ProjectError` or plain `raise`. RC2 infers the effects of `fn main` from its body. Inside a raising function, raising test helper, or `test` body, do not add explicit `try!` around every fallible call; checked errors propagate from those contexts automatically. Test helpers that can call `fail` must declare `raise`, even when only called from `test` blocks.
 
 When a raising function returns another function, parenthesize the function type before `raise`: `-> ((A) -> B) raise E`, **not** `-> (A) -> B raise E` (the latter binds `raise` to the returned function type).
 
@@ -381,7 +409,19 @@ moon run -c $'fn may_fail(flag : Bool) -> Unit raise { if flag { fail("boom") } 
 ```
 
 ```sh
-moon run -c $'fn parse(s : String) -> Int raise { @string.parse_int(s) }\nfn main {\n  try parse("7") catch {\n    _ => println(0)\n  } noraise {\n    value => println(value)\n  }\n}'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/string" }
+----
+fn parse(s : String) -> Int32 raise { @string.parse_int(s) }
+fn main {
+  try parse("7") catch {
+    _ => println(0)
+  } noraise {
+    value => println(value)
+  }
+}
+MBTX
 # 7
 ```
 
@@ -394,7 +434,7 @@ Do not convert checked errors into generic success/failure values for control fl
 ## Functions and Callbacks
 
 ```sh
-moon run -c 'fn helper(x : Int) -> Int { x + 1 }
+moon run -c 'fn helper(x : Int32) -> Int32 { x + 1 }
 fn main { println(helper(1)) }'
 # 2
 ```
@@ -411,23 +451,23 @@ fn main { let result = apply_pair(fn(x, y) { x + y }, 2, 3); println(result.0); 
 Polymorphic functions write type parameters **before** the name: `fn[A, B, C] name(...)`. The older `fn name[A, B, C](...)` spelling is deprecated.
 
 ```sh
-moon run -c 'fn apply_twice(f : (Int) -> Int, value : Int) -> Int { f(f(value)) }
+moon run -c 'fn apply_twice(f : (Int32) -> Int32, value : Int32) -> Int32 { f(f(value)) }
 fn main { println(apply_twice(fn(x) { x + 1 }, 40)) }'
 # 42
 ```
 
-Callback parameters use function types like `(Int) -> Int`; callback literals are `fn(x) { ... }`. Capturing mutable `Ref` state in a closure is a direct port of OCaml closures over refs.
+Callback parameters use function types like `(Int32) -> Int32`; callback literals are `fn(x) { ... }`. Capturing mutable `Ref` state in a closure is a direct port of OCaml closures over refs.
 
 ```sh
-moon run -c 'fn apply(f : (Int) -> Int raise, x : Int) -> Int raise { f(x) }
-fn main raise { println(apply(fn(x) raise { if x == 0 { fail("zero") }; x + 1 }, 1)) }'
+moon run -c 'fn apply(f : (Int32) -> Int32 raise, x : Int32) -> Int32 raise { f(x) }
+fn main { println(apply(fn(x) raise { if x == 0 { fail("zero") }; x + 1 }, 1)) }'
 # 2
 ```
 
-Raising callbacks must include `raise` in the parameter type and in the literal: `(Int) -> Int raise` and `fn(x) raise { ... }`. Inferred raising effects on `fn` literals are deprecated. For a narrower project error type, annotate: `fn(x) raise ProjectError { ... }`.
+Raising callbacks must include `raise` in the parameter type and in the literal: `(Int32) -> Int32 raise` and `fn(x) raise { ... }`. Inferred raising effects on `fn` literals are deprecated. For a narrower project error type, annotate: `fn(x) raise ProjectError { ... }`.
 
 ```sh
-moon run -c $'fn apply(f : (Int) -> Int raise Error) -> Int raise Error { f(1) }\nfn main { try apply(fn(x) raise Error { if x > 0 { fail("x") } else { x } }) catch { _ => println(true) } noraise { _ => println(false) } }'
+moon run -c $'fn apply(f : (Int32) -> Int32 raise Error) -> Int32 raise Error { f(1) }\nfn main { try apply(fn(x) raise Error { if x > 0 { fail("x") } else { x } }) catch { _ => println(true) } noraise { _ => println(false) } }'
 # true
 ```
 
@@ -454,8 +494,8 @@ fn main { println(outer()); println(outer(flag=true)) }'
 `label~` forwards the current value of a same-named labelled argument through wrapper layers — the MoonBit counterpart to preserving OCaml optional-argument semantics across helpers.
 
 ```sh
-moon run -c 'fn takes_view(xs : ArrayView[Int]) -> Int { xs.length() }
-fn sample(xs? : ArrayView[Int] = []) -> Int { takes_view(xs) }
+moon run -c 'fn takes_view(xs : ArrayView[Int32]) -> Int32 { xs.length() }
+fn sample(xs? : ArrayView[Int32] = []) -> Int32 { takes_view(xs) }
 fn main { println(sample()); println(sample(xs=[1, 2, 3])) }'
 # 0
 # 3
@@ -464,7 +504,7 @@ fn main { println(sample()); println(sample(xs=[1, 2, 3])) }'
 Optional view parameters can default to `[]`. Optional-only arguments must be passed by label (`sample(xs=[1, 2, 3])`, not `sample([1, 2, 3])`).
 
 ```sh
-moon run -c 'fn f(a : Int, flag? : Bool = true, xs? : ArrayView[Int] = []) -> Int { if flag { a + xs.length() } else { a - xs.length() } }
+moon run -c 'fn f(a : Int32, flag? : Bool = true, xs? : ArrayView[Int32] = []) -> Int32 { if flag { a + xs.length() } else { a - xs.length() } }
 fn main { println(f(3, xs=[1, 2], flag=false)); println(f(3, flag=true)); println(f(3)) }'
 # 1
 # 3
@@ -480,8 +520,8 @@ For an OCaml parameter that is genuinely "absent vs explicitly None vs explicitl
 ## Pattern Matching
 
 ```sh
-moon run -c 'enum E { A(Int); B }
-fn f(e : E) -> Int { match e { A(n) if n > 0 => n; _ => 0 } }
+moon run -c 'enum E { A(Int32); B }
+fn f(e : E) -> Int32 { match e { A(n) if n > 0 => n; _ => 0 } }
 fn main { println(f(A(3))); println(f(A(-1))); println(f(B)) }'
 # 3
 # 0
@@ -504,7 +544,7 @@ Array rest patterns (`.. rest`) bind read-only views. If an enum payload or API 
 ## Loops and Comprehensions
 
 ```sh
-moon run -c 'fn main { let fixed : FixedArray[Int] = [1, 2, 3]; let doubled = [ for x in fixed => x * 2 ]; println(doubled.length()); println(doubled[2]) }'
+moon run -c 'fn main { let fixed : FixedArray[Int32] = [1, 2, 3]; let doubled = [ for x in fixed => x * 2 ]; println(doubled.length()); println(doubled[2]) }'
 # 3
 # 6
 ```
@@ -518,21 +558,27 @@ moon run -c 'fn main { let pairs = [(1, 2), (3, 4)]; let firsts = [ for pair in 
 Comprehension syntax: `[ for x in xs => expr ]`. Use a simple identifier as the binder and destructure tuples or access fields inside the body.
 
 ```sh
-moon run -c $'fn parse(s : String) -> Int raise { @string.parse_int(s) }\nfn main { let _ = [ for s in ["1"] => parse(s) ]; println("done") }'
-# Error: calling function with error is not allowed inside list comprehension.
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/string" }
+----
+fn parse(s : String) -> Int32 raise { @string.parse_int(s) }
+fn main { let values = [ for s in ["1"] => parse(s) ]; println(values[0]) }
+MBTX
+# 1
 ```
 
-Comprehension bodies **cannot** call error-raising functions. Port OCaml `List.map`/`Array.map` with raising mappers as an explicit loop in a raising function: push each result into an output array and let the error propagate.
+A comprehension can call a raising mapper in a raising context. Errors propagate to the caller. Use an explicit loop when recovery depends on the failing element.
 
 ```sh
-moon run -c 'fn main { let m : Map[Int, Int] = Map([]); m[1] = 10; m[2] = 20; let mut total = 0; for key in m.keys() { total += key }; println(total) }'
+moon run -c 'fn main { let m : Map[Int32, Int32] = Map([]); m[1] = 10; m[2] = 20; let mut total = 0; for key in m.keys() { total += key }; println(total) }'
 # 3
 ```
 
 `for x in xs` iterates any iterable, not just arrays/views. `Map`, `@hashmap.HashMap`, ranges, and views all support it directly. Do not convert iterables to `Array` just to loop; reserve `.to_array()`/`.to_owned()` for cases that need an owned snapshot, sorting, indexing, or mutation.
 
 ```sh
-moon run -c 'fn first_positive(xs : Array[Int]) -> Int? { let mut i = 0; while i < xs.length() { if xs[i] > 0 { break Some(xs[i]) }; i += 1 } nobreak { None } }
+moon run -c 'fn first_positive(xs : Array[Int32]) -> Int32? { let mut i = 0; while i < xs.length() { if xs[i] > 0 { break Some(xs[i]) }; i += 1 } nobreak { None } }
 fn main { println(first_positive([-2, 0, 7]).unwrap()); println(first_positive([-2, 0]) is None) }'
 # 7
 # true
@@ -552,12 +598,17 @@ fn main { println(first_positive([-2, 0, 7]).unwrap()); println(first_positive([
 `@env` (in `moonbitlang/core/env`) provides `args() -> Array[String]`, `current_dir() -> String?`, `get_env_var(String) -> String?`, `get_env_vars() -> Map[String, String]`, `now() -> UInt64`, `set_env_var`, `unset_env_var`. `current_dir()` is optional — some platforms cannot always determine it. Prefer `x is Some(_)` over the deprecated `.is_some()`.
 
 ```sh
-moon run -c 'fn main { let r = @random.Rand::chacha8(seed=@ascii.encode("01234567890123456789012345678901")); println(r.uint(limit=256).to_string()); println(r.uint(limit=256).to_string()) }'
+moon run - <<'MBTX'
+----
+import { "moonbitlang/core/random" }
+----
+fn main { let r = @random.Rand::chacha8(seed=b"01234567890123456789012345678901"); println(r.uint(limit=256).to_string()); println(r.uint(limit=256).to_string()) }
+MBTX
 # 21
 # 42
 ```
 
-`@random` provides deterministic PRNGs. `Rand::new()` is **reproducible**, not OS entropy. Do not substitute `@random` or `@env.now()` for a cryptographic random source when porting security-sensitive OCaml code (AES IVs, salts, file keys); keep an explicit random provider or use a target-specific secure API.
+Use `@random.Rand::chacha8(seed=...)` with a fixed seed for reproducible tests. Do not substitute `@random` or `@env.now()` for a cryptographic random source when porting security-sensitive OCaml code (AES IVs, salts, file keys); keep an explicit random provider or use a target-specific secure API.
 
 ## Targets and Async I/O
 
@@ -573,12 +624,12 @@ MoonBit async has no `await` keyword — async functions call other async functi
 - Keep CPU-bound pure transformations over `Bytes` synchronous.
 - Make filesystem/network entry points async when they touch `moonbitlang/core/async`.
 - Prefer async wrappers that load file contents into `Bytes`, then call the synchronous core. This avoids making every recursive helper async.
-- Async entry points and async tests need `moonbitlang/core/async` in the relevant `moon.pkg`; syntax alone is not enough.
+- Write `fn main` for both synchronous and asynchronous programs. Import the core packages you use in `moon.pkg` or script frontmatter. Use `async fn` for async helpers and `async test` for async tests.
 - Async functions can raise by default. Do not add `raise` to async functions just to propagate errors; add `noraise` only when the async function must reject unhandled errors.
 
 ```sh
-moon run --target native -c 'async fn main { println("async ok") }'
-# Error: Cannot use `async fn main`: package moonbitlang/async is not imported.
+moon run --target native -c 'fn main { println("sync ok") }'
+# sync ok
 ```
 
 ```sh
@@ -589,7 +640,7 @@ import {
   "moonbitlang/core/async/fs",
 }
 ----
-async fn main {
+fn main {
   try @fs.read_binary("/tmp/definitely-missing-fixture") catch {
     _ => println(true)
   } noraise {
@@ -600,7 +651,7 @@ MBTX
 # true
 ```
 
-If a port should keep its pure core available on non-native targets, put async/file-system wrappers in a native-only package rather than importing async into the core. Imports are package-level; `supported_targets = "+native"` controls backend inclusion. A single test file can be target-gated with `options(targets: { "file_test.mbt": [ "native" ] })`, but imports remain package-level and may report unused on non-native checks.
+If a port should keep its pure core available on non-native targets, put async/file-system wrappers in a native-only package rather than importing async into the core. Imports are package-level; `supported_targets = "native"` controls backend inclusion. A single test file can be target-gated with `options(targets: { "file_test.mbt": [ "native" ] })`, but imports remain package-level and may report unused on non-native checks.
 
 ## Testing
 
@@ -612,27 +663,24 @@ Test file roles:
 
 Assertion style:
 
-- `@test.assert_eq` for stable scalar or structural results (`Debug` bound; avoids the deprecated `Show`-based path).
-- Boolean assertions: `@test.assert_eq(condition, true)` — there is no `@test.assert_true` helper.
-- `@test.assert_eq` accepts a named `msg=` argument for shared assertion helpers.
-- Shared test helpers that call `@test.assert_eq`, `fail`, or fallible APIs should declare `-> Unit raise Error` unless they use a narrower project error type.
+- Use `assert_eq` for equal values and `debug_inspect` for structural snapshots.
+- Use `assert_true(condition)` for boolean assertions.
+- `assert_eq` accepts a named `msg=` argument for shared assertion helpers.
+- Shared test helpers that call `assert_eq`, `fail`, or fallible APIs should declare `-> Unit raise Error` unless they use a narrower project error type.
 - Pattern checks: `assert_true(value is Pattern(...))` or `guard ... else { fail(...) }`.
 - Snapshots: `inspect(value, content="...")` for small values; `debug_inspect(value, content=...)` for complex values with `Debug`. If the expected snapshot is unknown, write `inspect(value)`, run `moon test --update`, then review the diff.
 - Success paths through raising functions: call the fallible API directly and let the test fail on any error. Expected failures: `try f() catch { err => inspect(err) } noraise { _ => fail("expected to fail") }`.
 - Use a wildcard `catch` arm for "this should raise"; match a specific error variant only when that variant is itself part of the compatibility contract.
 
 ```sh
-moon run -c 'fn helper() -> Unit raise Error { @test.assert_eq(true, true); @test.assert_eq([1, 2], [1, 2]) }
-fn main raise { helper() }'
+moon run -c 'fn helper() -> Unit raise Error { assert_eq(true, true); assert_eq([1, 2], [1, 2]) }
+fn main { helper() }'
 ```
 
 ```sh
 moon run - <<'MBTX'
-----
-import { "moonbitlang/core/test" }
-----
-fn helper() -> Unit raise { @test.assert_eq(true, true, msg="named assertion") }
-fn main raise { helper(); println("ok") }
+fn helper() -> Unit raise { assert_eq(true, true, msg="named assertion") }
+fn main { helper(); println("ok") }
 MBTX
 # ok
 ```
@@ -644,14 +692,14 @@ Cover the byte/text edges that OCaml callers depended on: non-ASCII, NUL, form-f
 ## Command Cheatsheet
 
 ```sh
-moon run -c 'fn main { ... }'              # quick language/API probe
+moon run -c 'fn main { println(1) }'              # quick language/API probe
 moon check --warn-list +73                 # fast type check with extra warnings
 moon test --outline                        # list discovered tests
 moon test                                  # run all tests
 moon test path/to/file_test.mbt            # run one test file
 moon test package/dir --filter 'glob'      # targeted test glob
 moon test --update                         # refresh snapshots, then review diff
-moon test --target native                  # required for async I/O tests
+moon test --target native                  # for native-specific I/O tests
 moon coverage analyze > uncovered.log      # coverage report
 moon info && moon fmt                      # final interface update and format
 ```

@@ -5,7 +5,7 @@ description: Guide for writing, refactoring, and testing MoonBit projects, inclu
 
 # MoonBit Task Checklist
 
-- Check `moon version --all` and the project's dependency versions before applying migration advice. The script examples use MoonBit 1.0 RC1 and its bundled core async packages.
+- Check `moon version --all` and the project's dependency versions before applying migration advice. The script examples use MoonBit 1.0 RC2 and its bundled core async packages.
 - Locate the enclosing `moon.mod` and relevant `moon.pkg` files before editing.
 - Discover APIs with `moon ide doc`; use `outline`, `peek-def`, `find-references`, `hover`, and `rename` for semantic navigation and refactoring.
 - Use `.mbtx` exclusively for agent-authored automation; keep automation logic out of shell scripts and other scripting languages.
@@ -23,9 +23,8 @@ the top-level of a MoonBit project there is a `moon.mod` file specifying
 the metadata of the project. The project may contain multiple packages, each
 with its own `moon.pkg`. Subdirectories may also contain `moon.mod`
 files indicating that a different set of dependencies can be used for that subdir.
-Legacy projects may still contain `moon.mod.json`; treat it as the old module
-metadata format and migrate/update guidance to `moon.mod` instead of creating
-new `moon.mod.json` files.
+For legacy `moon.mod.json` or `moon.pkg.json` files, run `moon fmt` to migrate
+the manifests and review the diff before running `moon check` on RC2.
 
 ## Example layout
 
@@ -464,10 +463,10 @@ moonbitlang/core/buffer
 fn from_array(ArrayView[Byte]) -> Buffer
 # ... omitted ...
 
-$ moon ide doc "@buffer.new" # list the specific function in a package:
+$ moon ide doc "@buffer.Buffer::Buffer" # inspect a constructor:
 package "moonbitlang/core/buffer"
 
-pub fn new(size_hint? : Int32) -> Buffer
+pub fn Buffer::Buffer(capacity? : Int32) -> Self
   Creates ... omitted ...
 
 
@@ -652,10 +651,8 @@ import {
   "moonbitlang/x@0.4.6",
 }
 
-options(
-  // source: "src", // Optional; default is "."
-  "preferred-target": "native",
-)
+preferred_target = "native"
+// source = "src" // Optional; default is "."
 ```
 
 Use `moon add moonbitlang/x@0.4.6` and `moon remove moonbitlang/x` to manage the `import` block instead of editing dependency versions by hand.
@@ -743,9 +740,9 @@ Import the async runtime for an entry point that calls async APIs on Wasm or nat
 Individual host I/O APIs may still be target-specific;
 use `moon ide doc "@async"` and validate on the intended target.
 
-User-facing subpackages include `@async` (tasks, timers, cancellation),
-`@async/aqueue`, `@async/fs`, `@async/process` (shell-free process orchestration),
-`@async/stdio`, and `@async/websocket`.
+The default alias for `moonbitlang/core/async` is `@async` (tasks, timers, cancellation).
+Its subpackages use the last path segment as the default alias, for example
+`@fs`, `@process`, `@stdio`, and `@websocket`.
 Each must be imported separately in `moon.pkg` or an `.mbtx` import block.
 
 1. In the executable's `moon.pkg`, declare the package type and import what you need:
@@ -986,7 +983,7 @@ test "matching an error subtype" {
 ## Integer, Char and overloaded literals
 
 MoonBit supports `Byte`, `Int16`, `Int32`, `UInt16`, `UInt32`, `Int64`, `UInt64`, etc.
-Use `Int32` and `UInt32` in new examples. The 2026-10-16 formatter canonicalizes the still-accepted aliases `Int` and `UInt` to these names.
+Use `Int32` and `UInt32` in new examples. RC2 also accepts the aliases `Int` and `UInt`.
 When the type is known, the literal can be overloaded:
 
 ```mbt check

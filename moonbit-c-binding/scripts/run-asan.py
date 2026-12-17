@@ -8,7 +8,7 @@ and restores everything in a finally block.
 The script uses two mechanisms:
   - Package config patching: adds ASan flags to cc-flags and stub-cc-flags
     (preserving existing flags like -I, -D). stub-cc-flags is patched on all
-    packages; cc-flags is patched only on entry packages (is-main or test).
+    packages; cc-flags is patched only on entry packages (executable or test).
   - mimalloc disable: replaces libmoonbitrun.o with a dummy empty object so
     ASan can intercept all memory allocations
 
@@ -17,6 +17,8 @@ lacks LeakSanitizer). On other platforms the system compiler is used directly.
 
 Both `moon.pkg` (DSL format) and `moon.pkg.json` (JSON format) are supported.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -291,24 +293,6 @@ def _find_object_block(
     return (start, pos)
 
 
-def _find_root_block(text: str) -> tuple[int, int] | None:
-    """Find the outermost { ... } block in the file."""
-    start = text.find("{")
-    if start < 0:
-        return None
-    depth = 1
-    pos = start + 1
-    while pos < len(text) and depth > 0:
-        if text[pos] == "{":
-            depth += 1
-        elif text[pos] == "}":
-            depth -= 1
-        pos += 1
-    if depth != 0:
-        return None
-    return (start + 1, pos)
-
-
 def _find_options_block(text: str) -> tuple[int, int] | None:
     """Find the start and end positions of options( ... ) content."""
     m = re.search(r"\boptions\s*\(", text)
@@ -438,19 +422,7 @@ def _ensure_native_block(text: str) -> str:
             text, content_start, block_end, '"native": {}', entry_indent
         )
 
-    root_bounds = _find_root_block(text)
-    if root_bounds is None:
-        raise ValueError("Could not locate root object block in moon.pkg")
-    content_start, block_end = root_bounds
-    m = re.search(r"\n(\s+)\S", text[content_start : block_end - 1])
-    entry_indent = m.group(1) if m else "  "
-    return _insert_entry_in_block(
-        text,
-        content_start,
-        block_end,
-        '"link": { "native": {} }',
-        entry_indent,
-    )
+    return text.rstrip() + '\noptions(link: { "native": {} })\n'
 
 
 def _find_string_value_in_native(text: str, key: str) -> str | None:
@@ -495,10 +467,11 @@ def patch_dsl_file(pkg_path: Path, flags: dict[str, str], is_entry: bool) -> str
     Always patches stub-cc-flags. Only patches cc-flags when is_entry is True.
     """
     text = pkg_path.read_text(encoding="utf-8")
-    try:
-        text = _ensure_native_block(text)
-    except ValueError as error:
-        sys.exit(f"Failed to patch {pkg_path}: {error}")
+    if not re.search(r"^\s*pkgtype\s*\(", text, re.MULTILINE) and not re.search(
+        r'\b(?:is-main|is_main)"?\s*:\s*true\b|\blink\s*:\s*true\b', text
+    ):
+        text = text.rstrip() + '\npkgtype(kind: "library")\n'
+    text = _ensure_native_block(text)
 
     # 1. cc-flags: set ASan compile flags for MoonBit-generated C (entry packages only)
     if is_entry and "cc-flags" in flags:
@@ -533,10 +506,11 @@ def is_dsl_format(pkg_path: Path) -> bool:
 
 
 def _is_entry_package(pkg_path: Path) -> bool:
-    """Check if package is an entry package (is-main or has test files)."""
+    """Executables and packages with tests need the sanitizer runtime."""
     text = pkg_path.read_text(encoding="utf-8")
-    # Check is-main in config
     if is_dsl_format(pkg_path):
+        if re.search(r'^\s*pkgtype\s*\(\s*kind\s*:\s*"executable"', text, re.MULTILINE):
+            return True
         if re.search(
             r'(?:is-main|is_main|"is-main"|"is_main")\s*:\s*true\b',
             text,
@@ -546,11 +520,17 @@ def _is_entry_package(pkg_path: Path) -> bool:
         data = json.loads(text)
         if data.get("is-main") or data.get("is_main"):
             return True
-    # Heuristic: check for *_test.mbt files in the same directory.
-    # Note: this won't detect test blocks inside non-_test.mbt files.
-    pkg_dir = pkg_path.parent
-    if list(pkg_dir.glob("*_test.mbt")):
-        return True
+    for source in pkg_path.parent.iterdir():
+        if not source.is_file():
+            continue
+        if source.name.endswith(("_test.mbt", "_wbtest.mbt")):
+            return True
+        if source.name.endswith((".mbt", ".mbt.md")) and re.search(
+            r'^\s*(?:///\s*)?(?:async\s+)?test\s*["{]',
+            source.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        ):
+            return True
     return False
 
 
@@ -569,7 +549,7 @@ def main():
         help=(
             "Relative path to moon.pkg or moon.pkg.json (repeatable). "
             "Either format is auto-detected. "
-            "Must include ALL packages with native-stub and all entry packages (is-main/test)."
+            "Must include ALL packages with native-stub and all entry packages (executable/test)."
         ),
     )
     parser.add_argument(
@@ -582,9 +562,9 @@ def main():
     repo_root = args.repo_root.resolve()
     if not repo_root.is_dir():
         sys.exit(f"--repo-root is not a directory: {repo_root}")
-    if not (repo_root / "moon.mod.json").is_file():
+    if not any((repo_root / name).is_file() for name in ("moon.mod", "moon.mod.json")):
         print(
-            f"Warning: no moon.mod.json found in {repo_root}. "
+            f"Warning: no moon.mod found in {repo_root}. "
             "Is --repo-root pointing at the right directory?",
             file=sys.stderr,
         )

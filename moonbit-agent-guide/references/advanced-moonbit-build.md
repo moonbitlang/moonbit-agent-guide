@@ -1,6 +1,6 @@
 ## Conditional Compilation
 
-Target specific backends/modes in `moon.pkg`. Legacy `moon.pkg.json` files remain supported; use the current format for new examples.
+Target specific backends/modes in `moon.pkg`. Migrate a legacy `moon.pkg.json` with `moon fmt` before building.
 
 The configuration examples below are independent. When combining them in one package, merge their fields into a single `options(...)` block.
 
@@ -43,13 +43,14 @@ pub fn increment(value : Int32) -> Int32 {
 }
 ```
 
-The exported function must be public, non-generic, and have no optional parameters. Export names currently must be unique C identifiers, even for Wasm and JavaScript. Exports belong to the artifact-producing package: wrap dependency functions there if they must be exported. Native static/shared library output is not currently supported; validate foreign-library artifacts on Wasm or JavaScript.
+The exported function must be public, non-generic, and have no optional parameters. Keep export names unique within the package. Native exports require C identifiers. Exports belong to the artifact-producing package: wrap dependency functions there if they must be exported. On RC2, `moon build --target native` produces a static archive (`.a` or `.lib`) for a foreign library.
 
 ### Backend Link Options
 
 Keep backend-specific settings in `options(link: { ... })`. This object configures linking rather than selecting the package type. Legacy `exports` lists remain supported, but use `#export_name` for new exports.
 
 ```moonbit
+pkgtype(kind: "foreign_library")
 options(
   link: {
     "wasm": {
