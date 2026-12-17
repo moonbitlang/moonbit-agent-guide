@@ -72,13 +72,10 @@ options(
 | `supported_targets = "native"` | Top-level declaration for native-only C binding packages (skipped cleanly on other targets; multi-target downstream packages can import it under `#cfg(target="native")`) |
 | `"native-stub"` | Inside `options(...)`. C source files to compile; must be in the same directory as `moon.pkg`. |
 | `targets` | Inside `options(...)`. Gate individual `.mbt` files (e.g. `"ffi.mbt": ["native"]`) when the same package also provides non-native backends. |
-| `link: { "native": { "cc-flags": ... } }` | Inside `options(...)`. Flags for compiling MoonBit-generated C and for the final link step. |
-| `link: { "native": { "stub-cc-flags": ... } }` | Inside `options(...)`. Flags for compiling `native-stub` files only. Put include paths (`-I`) and macros (`-D`) needed by the stubs here. |
-| `link: { "native": { "cc-link-flags": ... } }` | Inside `options(...)`. Flags for the final link step only, such as library paths (`-L`) and libraries (`-l`). |
 
 **Exporting MoonBit functions to C (reverse direction):** Declare top-level `pkgtype(kind: "foreign_library")` in `moon.pkg` and mark exported functions with `#export_name("c_symbol")` (the C host calls `moonbit_init()` once before invoking exports).
 
-> **Portability:** Setting `cc` disables TCC for debug builds. The flag examples above use GCC/Clang syntax. Use the corresponding MSVC options when building with `cl.exe`.
+> **Portability:** Setting `cc` disables TCC for debug builds. Use MSVC syntax for flags when building with `cl.exe`.
 
 **Including library sources:** All files in `"native-stub"` must be in the same directory as `moon.pkg`. For inclusion strategies (flattening, header-only, system library linking), see @references/including-c-sources.md.
 
